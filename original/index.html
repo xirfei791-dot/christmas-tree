@@ -66,7 +66,9 @@
         autoRotate: 0.0024,
         buildMs: 3500,
         pulseEveryMs: 2800,
-        maxDPR: 2
+        maxDPR: 2,
+        // the night sky behind everything: flowing aurora ribbons, stars and a faint line of snowy hills
+        sky: { stars: 150, auroraAlpha: 0.42, speed: 1, reducedSpeed: 0.2 }
       };
 
       (function () {
@@ -947,6 +949,116 @@
           ctx.closePath();
         }
 
+        /* ---------- night sky: deep blue to midnight purple, faint stars, flowing aurora ribbons, snowy hills ----------
+           Gradient, aurora and hills go into a small low-res canvas each frame (cheap on phones; the upscale
+           softens the ribbons), then stretch over the screen; stars are drawn crisp on top. The ribbons drift
+           about 3x faster than the original and carry a travelling wave, so the curtains visibly ripple. */
+        var drawSky = (function () {
+          var SK = CONFIG.sky, SPD = reduce ? SK.reducedSpeed : SK.speed;
+          var LOW = document.createElement("canvas"), LX = LOW.getContext("2d"), LKEY = "", GRAD = null, HILL = [], HGRAD = null;
+          var PAL = [[70, 255, 165], [40, 225, 205], [110, 130, 255], [170, 95, 240], [255, 120, 200]];
+          var NS = 24, SPR = [];
+          function mix(a, b, m) { return [a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m]; }
+          function rgba(c, a) { return "rgba(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + "," + a + ")"; }
+          for (var s = 0; s < NS; s++) {
+            var f = s / (NS - 1) * (PAL.length - 1), i0 = Math.floor(f), i1 = Math.min(PAL.length - 1, i0 + 1);
+            var col = mix(PAL[i0], PAL[i1], f - i0), top = mix(col, [180, 100, 235], 0.6);
+            var c = document.createElement("canvas");
+            c.width = 2; c.height = 128;
+            var g = c.getContext("2d"), lg = g.createLinearGradient(0, 0, 0, 128);
+            lg.addColorStop(0, rgba(top, 0));
+            lg.addColorStop(0.3, rgba(top, 0.16));
+            lg.addColorStop(0.62, rgba(col, 0.45));
+            lg.addColorStop(0.86, rgba(col, 1));
+            lg.addColorStop(0.92, rgba(col, 0.6));
+            lg.addColorStop(1, rgba(col, 0));
+            g.fillStyle = lg; g.fillRect(0, 0, 2, 128);
+            SPR.push(c);
+          }
+          // drift speeds (s1/s2) are 3x the original; w/ws add a gentle travelling wave along each curtain
+          var RIB = [
+            { y: 0.22, amp: 0.05, h: 0.2, f1: 2.1, f2: 5.3, s1: 0.33, s2: -0.21, w: 7.5, ws: -0.75, p: 0.0, hue: 0.0, a: 1.0 },
+            { y: 0.32, amp: 0.04, h: 0.15, f1: 1.6, f2: 4.1, s1: -0.24, s2: 0.3, w: 6.0, ws: 0.6, p: 2.1, hue: 0.45, a: 0.75 },
+            { y: 0.14, amp: 0.035, h: 0.13, f1: 2.7, f2: 6.2, s1: 0.21, s2: -0.18, w: 9.0, ws: -0.9, p: 4.2, hue: 0.9, a: 0.55 }
+          ];
+          var STARS = [];
+          for (var k = 0; k < SK.stars; k++) {
+            STARS.push({
+              x: Math.random(), y: Math.pow(Math.random(), 1.25) * 0.86,
+              r: 0.5 + Math.random() * 0.8, a: 0.15 + Math.random() * 0.45,
+              sp: 0.6 + Math.random() * 1.8, ph: Math.random() * 6.283,
+              c: Math.random() < 0.15 ? "#ffd6ea" : Math.random() < 0.5 ? "#dfe8ff" : "#ffffff"
+            });
+          }
+          function lowSize() {
+            var lw = Math.max(64, Math.min(360, Math.round(W / 4))), lh = Math.max(64, Math.min(360, Math.round(H / 4)));
+            var key = lw + "x" + lh;
+            if (key === LKEY) return;
+            LKEY = key; LOW.width = lw; LOW.height = lh;
+            GRAD = LX.createLinearGradient(0, 0, 0, lh);
+            GRAD.addColorStop(0, "#03061a");
+            GRAD.addColorStop(0.4, "#090c2c");
+            GRAD.addColorStop(0.75, "#150e37");
+            GRAD.addColorStop(1, "#1a1036");
+            HILL = [];
+            for (var i = 0; i <= 48; i++) {
+              var u = i / 48;
+              HILL.push([u * lw, lh * (0.915 - 0.035 * Math.sin(u * 5.3 + 1) - 0.022 * Math.sin(u * 11.7 + 0.4) - 0.01 * Math.sin(u * 23 + 2))]);
+            }
+            HGRAD = LX.createLinearGradient(0, lh * 0.84, 0, lh);
+            HGRAD.addColorStop(0, "rgb(26,26,58)");
+            HGRAD.addColorStop(0.35, "rgb(10,10,28)");
+            HGRAD.addColorStop(1, "rgb(4,4,12)");
+          }
+          return function (el) {
+            lowSize();
+            var t = el / 1000 * SPD, ts = el / 1000, lw = LOW.width, lh = LOW.height, x, i;
+            LX.globalCompositeOperation = "source-over"; LX.globalAlpha = 1;
+            LX.fillStyle = GRAD; LX.fillRect(0, 0, lw, lh);
+            LX.globalCompositeOperation = "lighter";
+            for (var r = 0; r < RIB.length; r++) {
+              var R = RIB[r], pulse = 0.8 + 0.2 * Math.sin(t * 0.5 + R.p);
+              for (x = 0; x < lw; x++) {
+                var u = x / lw;
+                var yc = R.y + R.amp * Math.sin(u * R.f1 * Math.PI + t * R.s1 + R.p)
+                  + R.amp * 0.5 * Math.sin(u * R.f2 * Math.PI + t * R.s2)
+                  + R.amp * 0.3 * Math.sin(u * R.w + t * R.ws + R.p * 1.3);
+                var e = 0.5 + 0.5 * Math.sin(u * R.f1 * 1.4 + t * 0.135 + R.p * 1.7);
+                var sh = (0.72 + 0.28 * Math.sin(u * 31 + t * 2.7 + R.p) * Math.sin(u * 13 - t * 1.8)) * (0.75 + 0.25 * Math.sin(u * 90 + t * 1.05 + R.p));
+                var al = SK.auroraAlpha * R.a * pulse * e * e * sh;
+                if (al < 0.004) continue;
+                var hv = (u * 0.75 + R.hue + 0.12 * Math.sin(t * 0.15 + R.p) + 2) % 2;
+                if (hv > 1) hv = 2 - hv;
+                var h = R.h * lh * (0.75 + 0.25 * Math.sin(u * 7 + t * 0.3 + R.p) + 0.08 * Math.sin(u * R.w * 1.6 - t * R.ws * 1.4));
+                var yb = yc * lh + h * 0.12;
+                LX.globalAlpha = al > 1 ? 1 : al;
+                LX.drawImage(SPR[Math.round(hv * (NS - 1))], x, yb - h, 1.6, h);
+              }
+            }
+            LX.globalAlpha = 1;
+            LX.globalCompositeOperation = "source-over";
+            LX.beginPath();
+            LX.moveTo(0, lh);
+            for (i = 0; i < HILL.length; i++) LX.lineTo(HILL[i][0], HILL[i][1]);
+            LX.lineTo(lw, lh);
+            LX.closePath();
+            LX.fillStyle = HGRAD; LX.fill();
+            ctx.globalCompositeOperation = "source-over";
+            ctx.globalAlpha = 1;
+            ctx.imageSmoothingEnabled = true;
+            ctx.drawImage(LOW, 0, 0, W, H);
+            ctx.globalCompositeOperation = "lighter";
+            var tw = t;
+            for (i = 0; i < STARS.length; i++) {
+              var st = STARS[i];
+              ctx.globalAlpha = st.a * (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(tw * st.sp + st.ph)));
+              ctx.fillStyle = st.c;
+              ctx.fillRect(st.x * W - st.r * 0.5, st.y * H - st.r * 0.5, st.r, st.r);
+            }
+            ctx.globalAlpha = 1;
+          };
+        })();
+
         function frame(now) {
           var el = now - t0, time = el / 1000, bel = el - TREE_AT;
           var bt = BUILD ? Math.max(0, Math.min(1, bel / BUILD)) : 1;
@@ -970,12 +1082,10 @@
           syncCam(cam.pitch + (reduce ? 0 : 0.03 * Math.sin(time * 0.35)));
           var i, j, k, a, sz;
 
-          // background: pure black
-          ctx.globalCompositeOperation = "source-over";
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = "#000";
-          ctx.fillRect(0, 0, W, H);
+          // background: the flowing aurora night sky
+          drawSky(el);
           ctx.globalCompositeOperation = "lighter";
+          ctx.globalAlpha = 1;
 
           // ground: a faint rose reflection under the base ring
           var gp = project(0, HB - 6, 0);
